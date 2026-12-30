@@ -55,67 +55,75 @@ USER_AGENT = "daily-nodes-workflow/1.0"
 TIMEOUT = 30
 
 
-def fetch_latest_video(session: requests.Session) -> dict[str, str] | None:
-    response = session.get(RSS_URL, timeout=TIMEOUT)
-    response.raise_for_status()
-    feed = ET.fromstring(response.content)
-    entry = next(
-        (
-            element
-            for element in feed.iter()
-            if element.tag.rsplit("}", 1)[-1] == "entry"
-        ),
-        None,
-    )
-    if entry is None:
-        return None
+def fetch_latest_video(session: requests.Session) -> dict[str, str]:
+    try:
+        response = session.get(RSS_URL, timeout=TIMEOUT)
+        response.raise_for_status()
+        feed = ET.fromstring(response.content)
+        entry = next(
+            (
+                element
+                for element in feed.iter()
+                if element.tag.rsplit("}", 1)[-1] == "entry"
+            ),
+            None,
+        )
+        if entry is None:
+            return {}
 
-    children = {element.tag.rsplit("}", 1)[-1]: element for element in entry}
-    video_id_element = children.get("videoId")
-    title_element = children.get("title")
-    link_element = children.get("link")
-    video_id = (
-        video_id_element.text.strip()
-        if video_id_element is not None and video_id_element.text
-        else ""
-    )
-    if not video_id:
-        return None
-
-    return {
-        "id": video_id,
-        "title": (
-            title_element.text.strip()
-            if title_element is not None and title_element.text
+        children = {element.tag.rsplit("}", 1)[-1]: element for element in entry}
+        video_id_element = children.get("videoId")
+        title_element = children.get("title")
+        link_element = children.get("link")
+        video_id = (
+            video_id_element.text.strip()
+            if video_id_element is not None and video_id_element.text
             else ""
-        ),
-        "url": (
-            link_element.get("href", "")
-            if link_element is not None
-            else f"https://www.youtube.com/watch?v={video_id}"
-        ),
-    }
+        )
+        if not video_id:
+            return {}
+
+        return {
+            "id": video_id,
+            "title": (
+                title_element.text.strip()
+                if title_element is not None and title_element.text
+                else ""
+            ),
+            "url": (
+                link_element.get("href", "")
+                if link_element is not None
+                else f"https://www.youtube.com/watch?v={video_id}"
+            ),
+        }
+    except Exception as exc:
+        print(f"Warning: YouTube RSS unavailable ({exc})", file=sys.stderr)
+        return {}
 
 
 def get_transcript_text(video_id: str) -> str:
-    transcript_api = YouTubeTranscriptApi()
-    if callable(getattr(transcript_api, "fetch", None)):
-        transcript = transcript_api.fetch(video_id, languages=LANGUAGES)
-    else:
-        transcript = YouTubeTranscriptApi.get_transcript(
-            video_id, languages=LANGUAGES
-        )
-
-    snippets = getattr(transcript, "snippets", transcript)
-    text_parts = []
-    for snippet in snippets:
-        if isinstance(snippet, dict):
-            text = snippet.get("text", "")
+    try:
+        transcript_api = YouTubeTranscriptApi()
+        if callable(getattr(transcript_api, "fetch", None)):
+            transcript = transcript_api.fetch(video_id, languages=LANGUAGES)
         else:
-            text = getattr(snippet, "text", "")
-        if text:
-            text_parts.append(str(text))
-    return " ".join(text_parts)
+            transcript = YouTubeTranscriptApi.get_transcript(
+                video_id, languages=LANGUAGES
+            )
+
+        snippets = getattr(transcript, "snippets", transcript)
+        text_parts = []
+        for snippet in snippets:
+            if isinstance(snippet, dict):
+                text = snippet.get("text", "")
+            else:
+                text = getattr(snippet, "text", "")
+            if text:
+                text_parts.append(str(text))
+        return " ".join(text_parts)
+    except Exception as exc:
+        print(f"Warning: YouTube transcript unavailable ({exc})", file=sys.stderr)
+        return ""
 
 
 def normalize_password_text(text: str) -> str:
@@ -248,19 +256,15 @@ def main() -> int:
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
-    video: dict[str, str] | None = None
-    try:
-        video = fetch_latest_video(session)
-    except (requests.RequestException, ET.ParseError) as exc:
-        print(f"Warning: YouTube RSS fetch failed: {exc}", file=sys.stderr)
+    video = fetch_latest_video(session)
 
-    video_id = args.video_id or (video["id"] if video else "")
-    video_title = video["title"] if video else ""
-    video_url = video["url"] if video else ""
+    video_id = args.video_id or video.get("id", "")
+    video_title = video.get("title", "")
+    video_url = video.get("url", "")
     if args.video_id:
         video_url = f"https://www.youtube.com/watch?v={args.video_id}"
-        if video and video["id"] == args.video_id:
-            video_title = video["title"]
+        if video.get("id") == args.video_id:
+            video_title = video.get("title", "")
 
     candidates: list[tuple[str, int]] = []
     if video_id:
